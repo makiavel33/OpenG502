@@ -65,7 +65,7 @@ impl State {
         let text = String::from_utf8_lossy(&buf[..n]);
         let class = text.lines().last()?.trim().to_string();
         let list = &mut self.status.programas;
-        if !class.is_empty() && !class.eq_ignore_ascii_case("macro-mouse") {
+        if !class.is_empty() && !class.to_ascii_lowercase().starts_with("macro-mouse") {
             list.retain(|c| *c != class);
             list.insert(0, class.clone());
             list.truncate(12);

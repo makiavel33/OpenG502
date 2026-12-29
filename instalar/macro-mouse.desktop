@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=macro-mouse
+GenericName=Macros do mouse
+Comment=Macros, perfis, DPI e luzes do G502 HERO
+Exec=@BIN@/macro-mouse-janela
+Icon=macro-mouse
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=mouse;macro;dpi;logitech;g502;
+StartupWMClass=macro-mouse-janela

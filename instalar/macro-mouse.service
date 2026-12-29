@@ -1,0 +1,11 @@
+[Unit]
+Description=Motor do macro-mouse (G502 HERO)
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/bin/macro-mouse servico
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
