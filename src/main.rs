@@ -13,32 +13,18 @@ const HELP: &str = "Uso: macro-mouse <comando>
   botoes   pede cada botão do G502 e mostra o que o Linux recebe
   demo     por 30 segundos, o botão lateral de trás (G4) escreve \"g502\"";
 
-const MAP: &str = r"
-          FRENTE DO MOUSE (visto de cima)
-              ________________________
-             /           |  |         \
-       [2]  |            |  |          |
-       [3]  |    [1]     |[7]|   [8]   |
-            |            |  |          |
-     [6]    |____________|__|__________|
-     [5]    |           [trava]        |
-     [4]    |            [9]           |
-   polegar  |                          |
-             \________________________/
-";
-
 const CONTROLS: [&str; 11] = [
-    "[1] clique esquerdo, o botão grande do dedo indicador",
-    "[2] botãozinho na borda esquerda do clique, o MAIS À FRENTE (G8)",
-    "[3] botãozinho na borda esquerda do clique, logo atrás do anterior (G7)",
-    "[4] lateral do polegar, o MAIS ATRÁS, perto da palma (G4)",
-    "[5] lateral do polegar, o DO MEIO, na frente do anterior (G5)",
-    "[6] lateral do polegar, o MAIS À FRENTE, na ponta do polegar (G6)",
-    "[7] roda: aperte a roda para baixo",
-    "[7] roda: empurre a roda para a ESQUERDA, sem girar",
-    "[7] roda: empurre a roda para a DIREITA, sem girar",
-    "[8] clique direito, o botão grande",
-    "[9] atrás da roda, o MAIS PERTO DA PALMA (G9), não o que trava a roda",
+    "CLIQUE ESQUERDO (botão grande)",
+    "CLIQUE DIREITO (botão grande)",
+    "RODA: aperte para baixo",
+    "RODA: empurre para a ESQUERDA, sem girar",
+    "RODA: empurre para a DIREITA, sem girar",
+    "G4 (polegar, atrás)",
+    "G5 (polegar, à frente)",
+    "G6 (polegar, embaixo e à frente do G5)",
+    "G7 (borda do clique esquerdo, atrás)",
+    "G8 (borda do clique esquerdo, à frente)",
+    "G9 (atrás da roda, depois da trava)",
 ];
 
 type Inputs = Vec<(PathBuf, evdev::Device)>;
@@ -84,8 +70,13 @@ fn grab(inputs: &mut Inputs) -> io::Result<()> {
 /// Eventos disponíveis até `timeout`, já separados por nó.
 fn read(inputs: &mut Inputs, timeout: Duration) -> io::Result<Vec<Vec<InputEvent>>> {
     let fds: Vec<_> = inputs.iter().map(|(_, d)| d.as_raw_fd()).collect();
+    let ready = device::wait(&fds, timeout)?;
+    fetch(inputs, ready)
+}
+
+fn fetch(inputs: &mut Inputs, ready: Vec<usize>) -> io::Result<Vec<Vec<InputEvent>>> {
     let mut out = Vec::new();
-    for i in device::wait(&fds, timeout)? {
+    for i in ready {
         match inputs[i].1.fetch_events() {
             Ok(ev) => out.push(ev.collect()),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
@@ -137,8 +128,8 @@ fn info() -> io::Result<()> {
 
 fn buttons() -> io::Result<()> {
     let mut inputs = inputs()?;
-    println!("{MAP}");
-    println!("São 11 passos, com 15 segundos em cada um. Errou? Continue e repita o teste depois.");
+    println!("São 11 passos, sem pressa. Os nomes G4 a G9 estão gravados no mouse.");
+    println!("Se apertar e nada acontecer, tecle Enter para pular o botão.");
     println!("O mouse fica preso ao teste até o fim. Para sair antes, use Ctrl+C no teclado.");
     // Deixa o clique ou Enter que iniciou o teste terminar.
     std::thread::sleep(Duration::from_millis(500));
@@ -146,9 +137,9 @@ fn buttons() -> io::Result<()> {
     for (i, name) in CONTROLS.iter().enumerate() {
         while !read(&mut inputs, Duration::from_millis(150))?.is_empty() {}
         println!("\nPasso {} de {}: {name}", i + 1, CONTROLS.len());
-        let seen = capture(&mut inputs, Duration::from_secs(15))?;
+        let seen = capture(&mut inputs, Duration::from_secs(120))?;
         if seen.is_empty() {
-            println!("  nenhum evento em 15 segundos");
+            println!("  nenhum evento");
         }
         for s in seen {
             println!("  {s}");
@@ -157,12 +148,26 @@ fn buttons() -> io::Result<()> {
     Ok(())
 }
 
-/// Espera o primeiro evento de botão e junta o que vier nos 600 ms seguintes.
+/// Espera o primeiro evento de botão, ou Enter para pular, e junta o que vier nos 600 ms seguintes.
 fn capture(inputs: &mut Inputs, limit: Duration) -> io::Result<Vec<String>> {
     let mut end = Instant::now() + limit;
     let mut seen = Vec::new();
+    let stdin = io::stdin();
     while let Some(left) = end.checked_duration_since(Instant::now()) {
-        for ev in read(inputs, left)?.into_iter().flatten() {
+        let mut fds: Vec<_> = inputs.iter().map(|(_, d)| d.as_raw_fd()).collect();
+        fds.push(stdin.as_raw_fd());
+        let mut ready = device::wait(&fds, left)?;
+        if ready.last() == Some(&inputs.len()) {
+            ready.pop();
+            let mut line = String::new();
+            if stdin.read_line(&mut line)? == 0 {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "rode o teste num terminal"));
+            }
+            if seen.is_empty() {
+                return Ok(seen);
+            }
+        }
+        for ev in fetch(inputs, ready)?.into_iter().flatten() {
             let text = match ev.destructure() {
                 EventSummary::Key(_, k, v @ (0 | 1)) => {
                     format!("{k:?} {}", if v == 1 { "apertou" } else { "soltou" })
