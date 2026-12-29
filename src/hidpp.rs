@@ -58,6 +58,58 @@ pub fn onboard_mode<T: Transport>(t: &mut T) -> io::Result<Option<u8>> {
     Ok(Some(call(t, i, 2, &[])?[0]))
 }
 
+/// Perfil ativo na memória do mouse: setor e a função de cada um dos 16 botões possíveis.
+pub fn active_bindings<T: Transport>(t: &mut T) -> io::Result<(u16, Vec<[u8; 4]>)> {
+    let i = feature_index(t, 0x8100)?
+        .ok_or_else(|| Error::new(ErrorKind::Unsupported, "o mouse não tem perfis na memória"))?;
+    let r = call(t, i, 4, &[])?;
+    let sector = u16::from_be_bytes([r[0], r[1]]);
+    let mut out = Vec::new();
+    // Os botões ocupam os bytes 32 a 95 do perfil, 4 por botão.
+    for offset in (32u16..96).step_by(16) {
+        let (s, o) = (sector.to_be_bytes(), offset.to_be_bytes());
+        let r = call(t, i, 5, &[s[0], s[1], o[0], o[1]])?;
+        if r.len() < 16 {
+            return Err(Error::new(ErrorKind::InvalidData, "leitura curta da memória do mouse"));
+        }
+        out.extend(r[..16].chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]));
+    }
+    Ok((sector, out))
+}
+
+pub fn binding_name(b: [u8; 4]) -> String {
+    match b {
+        [0x80, 0x01, hi, lo] => match u16::from_be_bytes([hi, lo]) {
+            0x01 => "clique esquerdo".into(),
+            0x02 => "clique direito".into(),
+            0x04 => "clique do meio".into(),
+            0x08 => "voltar (BTN_SIDE)".into(),
+            0x10 => "avançar (BTN_EXTRA)".into(),
+            m => format!("botões {m:#06x}"),
+        },
+        [0x80, 0x02, m, k] => format!("tecla {k:#04x} com modificadores {m:#04x}"),
+        [0x80, 0x03, hi, lo] => format!("mídia {:#06x}", u16::from_be_bytes([hi, lo])),
+        [0x90, f, ..] => match f {
+            0x01 => "inclinar para a esquerda",
+            0x02 => "inclinar para a direita",
+            0x03 => "aumentar DPI",
+            0x04 => "diminuir DPI",
+            0x05 => "alternar DPI",
+            0x06 => "DPI padrão",
+            0x07 => "DPI temporário",
+            0x08 => "próximo perfil",
+            0x09 => "perfil anterior",
+            0x0a => "alternar perfil",
+            0x0b => "G-Shift",
+            _ => "função especial",
+        }
+        .into(),
+        [0x00, ..] => "macro na memória do mouse".into(),
+        [0xff, ..] => "desligado".into(),
+        _ => "desconhecido".into(),
+    }
+}
+
 pub fn feature_name(id: u16) -> &'static str {
     match id {
         0x0001 => "lista de recursos",
@@ -90,6 +142,12 @@ mod tests {
                 (1, 0) => r[4] = 3,
                 (1, 1) => r[4..6].copy_from_slice(&[0x0001u16, 0x2201, 0x8100][q[4] as usize - 1].to_be_bytes()),
                 (2, 2) => r[4..7].copy_from_slice(&[0, 0x06, 0x40]),
+                (3, 4) => r[4..6].copy_from_slice(&[0x00, 0x02]),
+                // Cada botão responde com o próprio deslocamento, para conferir a ordem.
+                (3, 5) => {
+                    assert_eq!(q[4..6], [0x00, 0x02]);
+                    (0..16).for_each(|n| r[4 + n] = q[7] + n as u8);
+                }
                 _ => r = vec![0x11, 0xff, 0xff, q[2], q[3], 0x05, 0],
             }
             self.queue.push_back(r);
@@ -105,6 +163,13 @@ mod tests {
         assert_eq!(features(&mut f).unwrap(), [0x0001, 0x2201, 0x8100]);
         assert_eq!(dpi(&mut f).unwrap(), Some(1600));
         assert_eq!(feature_index(&mut f, 0x8070).unwrap(), None);
+    }
+    #[test]
+    fn reads_bindings_in_order() {
+        let (sector, b) = active_bindings(&mut Fake::default()).unwrap();
+        assert_eq!((sector, b.len()), (2, 16));
+        assert_eq!((b[0], b[15]), ([32, 33, 34, 35], [92, 93, 94, 95]));
+        assert_eq!(binding_name([0x80, 0x01, 0x00, 0x08]), "voltar (BTN_SIDE)");
     }
     #[test]
     fn reports_device_errors() {

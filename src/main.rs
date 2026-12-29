@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 const HELP: &str = "Uso: macro-mouse <comando>
   info     mostra o que o mouse oferece (só leitura)
+  memoria  mostra a função de cada botão no perfil ativo (só leitura)
   botoes   pede cada botão do G502 e mostra o que o Linux recebe
   demo     por 30 segundos, o botão lateral de trás (G4) escreve \"g502\"";
 
@@ -32,6 +33,7 @@ type Inputs = Vec<(PathBuf, evdev::Device)>;
 fn main() -> ExitCode {
     let r = match std::env::args().nth(1).as_deref() {
         Some("info") => info(),
+        Some("memoria") => memory(),
         Some("botoes") => buttons(),
         Some("demo") => demo(),
         _ => {
@@ -122,6 +124,17 @@ fn info() -> io::Result<()> {
         Some(1) => println!("Modo: memória do mouse"),
         Some(2) => println!("Modo: controlado pelo computador"),
         other => println!("Modo: {other:?}"),
+    }
+    Ok(())
+}
+
+fn memory() -> io::Result<()> {
+    let mut hid = device::open_hidpp()?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "interface HID++ não encontrada"))?;
+    let (sector, bindings) = hidpp::active_bindings(&mut hid)?;
+    println!("Perfil ativo: setor {sector:#06x}");
+    for (i, b) in bindings.into_iter().enumerate() {
+        println!("  posição {i:2}: {:02x?} {}", b, hidpp::binding_name(b));
     }
     Ok(())
 }
