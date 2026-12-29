@@ -75,6 +75,12 @@ pub fn open_hidpp() -> io::Result<Option<HidRaw>> {
     Ok(None)
 }
 
+impl AsRawFd for HidRaw {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
 impl Transport for HidRaw {
     fn send(&mut self, r: &[u8; 20]) -> io::Result<()> {
         self.0.write_all(r)

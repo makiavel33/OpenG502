@@ -20,6 +20,8 @@ pub enum Mode {
     WhileHeld,
     /// Um clique começa a repetir, outro para.
     Toggle,
+    /// Executa uma vez e mantém as teclas apertadas até soltar o botão.
+    Hold,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,8 +58,8 @@ pub struct Engine {
 impl Engine {
     /// `trigger` é o botão do mouse que disparou a macro.
     pub fn press(&mut self, trigger: u16, mac: &Macro, now: Duration) -> Vec<KeyEvent> {
-        if self.running.contains_key(&trigger) {
-            return match mac.mode {
+        if let Some(r) = self.running.get(&trigger) {
+            return match r.mac.mode {
                 Mode::Toggle => self.stop(trigger),
                 _ => Vec::new(),
             };
@@ -72,7 +74,7 @@ impl Engine {
 
     pub fn release(&mut self, trigger: u16) -> Vec<KeyEvent> {
         match self.running.get(&trigger) {
-            Some(r) if r.mac.mode == Mode::WhileHeld => self.stop(trigger),
+            Some(r) if matches!(r.mac.mode, Mode::WhileHeld | Mode::Hold) => self.stop(trigger),
             _ => Vec::new(),
         }
     }
@@ -95,7 +97,7 @@ impl Engine {
 
     /// Quando `poll` precisa ser chamado de novo.
     pub fn next_deadline(&self) -> Option<Duration> {
-        self.running.values().map(|r| r.due).min()
+        self.running.values().map(|r| r.due).filter(|d| *d != Duration::MAX).min()
     }
 
     pub fn poll(&mut self, now: Duration) -> Vec<KeyEvent> {
@@ -130,6 +132,7 @@ impl Engine {
                         finished.push(trigger);
                         break;
                     }
+                    None if r.mac.mode == Mode::Hold => r.due = Duration::MAX,
                     None => {
                         r.next = 0;
                         // Conta a partir de `now`: após uma pausa longa não dispara repetições acumuladas.

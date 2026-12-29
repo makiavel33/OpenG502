@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const HELP: &str = "Uso: macro-mouse <comando>
+  servico  executa as macros da configuração até Ctrl+C
+  config   confere o arquivo de configuração
   info     mostra o que o mouse oferece (só leitura)
   memoria  mostra a função de cada botão no perfil ativo (só leitura)
   botoes   pede cada botão do G502 e mostra o que o Linux recebe
@@ -35,6 +37,11 @@ type Inputs = Vec<(PathBuf, evdev::Device)>;
 
 fn main() -> ExitCode {
     let r = match std::env::args().nth(1).as_deref() {
+        Some("servico") => {
+            stop_on_signals();
+            macro_mouse::service::run(&STOP)
+        }
+        Some("config") => check_config(),
         Some("info") => info(),
         Some("memoria") => memory(),
         Some("botoes") => buttons(),
@@ -90,6 +97,15 @@ fn fetch(inputs: &mut Inputs, ready: Vec<usize>) -> io::Result<Vec<Vec<InputEven
         }
     }
     Ok(out)
+}
+
+fn check_config() -> io::Result<()> {
+    let path = macro_mouse::service::config_path()?;
+    for p in macro_mouse::service::load_config(&path)? {
+        println!("Perfil {}: {} botões com função própria", p.name, p.actions.len());
+    }
+    println!("{} está correto.", path.display());
+    Ok(())
 }
 
 fn info() -> io::Result<()> {
