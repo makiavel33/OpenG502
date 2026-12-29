@@ -13,7 +13,7 @@ Macros, perfis, DPI e luzes para o Logitech G502 HERO no Linux, com uma janela p
 ## Instalar
 
 ```sh
-git clone https://github.com/@DONO@/macro-mouse.git && cd macro-mouse && ./instalar.sh
+git clone https://github.com/makiavel33/macro-mouse.git && cd macro-mouse && ./instalar.sh
 ```
 
 O instalador compila o programa (precisa de Rust e WebKitGTK 4.1, e ele diz o comando se faltar), instala em `~/.local/bin` e liga o motor em todo login. Só pede sudo se faltar a biblioteca da janela ou a permissão para o mouse, e mostra o comando antes. Rode de novo para atualizar. `./instalar.sh --remover` desinstala.
