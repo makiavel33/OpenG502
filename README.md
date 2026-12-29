@@ -25,8 +25,8 @@ O instalador compila o programa (precisa de Rust e WebKitGTK 4.1, e ele diz o co
 | | Arch com Hyprland | Pop!_OS |
 |---|---|---|
 | Botões, macros e DPI | testado no mouse | falta testar |
-| Janela | falta testar | falta testar |
-| Luzes e perfil por programa | falta testar | falta testar |
+| Janela e perfil por programa | testado no mouse | falta testar |
+| Luzes | comandos aceitos, falta conferir no olho | falta testar |
 
 A troca de perfil por programa reconhece janelas no Hyprland e em qualquer ambiente X11. Em outros ambientes Wayland, como o COSMIC e o GNOME, só as janelas do XWayland são vistas, o que inclui a maioria dos jogos.
 

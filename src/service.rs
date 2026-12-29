@@ -48,6 +48,10 @@ fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+fn unplugged(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::ENODEV | libc::EIO | libc::EPIPE))
+}
+
 /// O que continua valendo quando o mouse é desconectado e volta.
 struct State {
     core: Core,
@@ -92,23 +96,43 @@ pub fn run(stop: &AtomicBool) -> io::Result<()> {
     let stamp = modified(&path);
     let mut state = State { core, path, stamp, focus: focus::watch()?, status: Status::default() };
     state.publish();
-    let mut waiting = false;
+    let mut told = String::new();
     while !stop.load(Ordering::Relaxed) {
-        let session = Session::open()?;
-        let Some(mut session) = session else {
-            if !waiting {
-                println!("Esperando o G502 Hero ser conectado.");
-                waiting = true;
+        let reason = match Session::open() {
+            Ok(Some(session)) => Ok(session),
+            Ok(None) => Err((false, "Esperando o G502 Hero ser conectado.".to_string())),
+            // Antes do login o acesso ainda não foi dado; outro programa pode soltar o mouse depois.
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => Err((true, format!("Sem permissão para usar o mouse: {e}"))),
+            Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {
+                Err((true, "Outro programa está usando o mouse. Feche-o para o motor assumir.".to_string()))
             }
-            std::thread::sleep(TICK);
-            continue;
+            // O cabo pode sair no meio da abertura.
+            Err(e) if unplugged(&e) => Err((false, "Esperando o G502 Hero ser conectado.".to_string())),
+            Err(e) => return Err(e),
         };
-        waiting = false;
+        let mut session = match reason {
+            Ok(session) => session,
+            Err((problem, text)) => {
+                // Uma vez por motivo, para não encher o registro.
+                if told != text {
+                    println!("{text}");
+                    state.status.aviso = problem.then(|| text.clone());
+                    state.publish();
+                    told = text;
+                }
+                std::thread::sleep(TICK);
+                continue;
+            }
+        };
+        if !told.is_empty() {
+            told.clear();
+            state.status.aviso = None;
+        }
         println!("Mouse conectado.");
         match session.run(&mut state, stop) {
             Ok(()) => {}
             // Cabo desconectado: volta a esperar.
-            Err(e) if matches!(e.raw_os_error(), Some(libc::ENODEV | libc::EIO | libc::EPIPE)) => {
+            Err(e) if unplugged(&e) => {
                 println!("Mouse desconectado.");
                 state.core.release_all();
                 state.status.conectado = false;
@@ -134,9 +158,7 @@ impl Session {
     fn open() -> io::Result<Option<Self>> {
         let (mut inputs, failed) = device::open_inputs()?;
         if let Some((p, e)) = failed.into_iter().next() {
-            // Logo após conectar, a permissão leva um instante para ser aplicada.
-            eprintln!("Sem acesso a {}: {e}", p.display());
-            return Ok(None);
+            return Err(io::Error::new(e.kind(), format!("{}: {e}", p.display())));
         }
         if inputs.is_empty() {
             return Ok(None);

@@ -49,7 +49,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let window = WindowBuilder::new()
         .with_title("macro-mouse")
         .with_inner_size(LogicalSize::new(1240.0, 800.0))
-        .with_min_inner_size(LogicalSize::new(980.0, 620.0))
+        .with_min_inner_size(LogicalSize::new(420.0, 360.0))
         .build(&event_loop)?;
     let proxy = event_loop.create_proxy();
     let webview = WebViewBuilder::new()
