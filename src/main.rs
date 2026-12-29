@@ -1,17 +1,20 @@
 use evdev::{EventSummary, EventType, InputEvent, KeyCode};
 use macro_mouse::device::{self, Output};
 use macro_mouse::hidpp;
+use macro_mouse::spy::{Spy, NAMES};
 use macro_mouse::macros::{Engine, KeyEvent, Macro, Mode, Step};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const HELP: &str = "Uso: macro-mouse <comando>
   info     mostra o que o mouse oferece (só leitura)
   memoria  mostra a função de cada botão no perfil ativo (só leitura)
   botoes   pede cada botão do G502 e mostra o que o Linux recebe
+  direto   mostra na hora cada botão apertado, em qualquer ordem
   demo     por 30 segundos, o botão lateral de trás (G4) escreve \"g502\"";
 
 const CONTROLS: [&str; 11] = [
@@ -35,6 +38,7 @@ fn main() -> ExitCode {
         Some("info") => info(),
         Some("memoria") => memory(),
         Some("botoes") => buttons(),
+        Some("direto") => direct(),
         Some("demo") => demo(),
         _ => {
             eprintln!("{HELP}");
@@ -157,6 +161,56 @@ fn buttons() -> io::Result<()> {
         for s in seen {
             println!("  {s}");
         }
+    }
+    Ok(())
+}
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    STOP.store(true, Ordering::Relaxed);
+}
+
+/// Ctrl+C e afins apenas pedem a saída, para o mouse voltar ao modo normal antes.
+fn stop_on_signals() {
+    let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        // SAFETY: o tratador só grava num atômico, o que é permitido dentro de um sinal.
+        unsafe { libc::signal(s, handler) };
+    }
+}
+
+fn direct() -> io::Result<()> {
+    let mut inputs = inputs()?;
+    let hid = device::open_hidpp()?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "interface HID++ não encontrada"))?;
+    stop_on_signals();
+    std::thread::sleep(Duration::from_millis(500));
+    grab(&mut inputs)?;
+    let mut spy = Spy::start(hid)?;
+    println!("Aperte cada botão do mouse, em qualquer ordem. O nome aparece na hora.");
+    println!("Termina sozinho quando todos aparecerem ou após 90 segundos. Ctrl+C encerra antes.\n");
+    let (start, all) = (Instant::now(), (1u16 << NAMES.len()) - 1);
+    let (mut held, mut seen) = (0u16, 0u16);
+    while !STOP.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(90) {
+        let Some(mask) = spy.next()? else { continue };
+        for bit in (0..16).filter(|b| mask & !held & (1 << b) != 0) {
+            let first = seen & (1 << bit) == 0;
+            seen |= 1 << bit;
+            let name = NAMES.get(bit).copied().unwrap_or("botão desconhecido");
+            let count = (seen & all).count_ones();
+            println!("  {name} (bit {bit}){}", if first { format!("  {count} de {}", NAMES.len()) } else { String::new() });
+        }
+        held = mask;
+        if seen & all == all && held == 0 {
+            break;
+        }
+    }
+    let missing: Vec<_> = (0..NAMES.len()).filter(|b| seen & (1 << b) == 0).map(|b| NAMES[b]).collect();
+    if missing.is_empty() {
+        println!("\nTodos os botões responderam.");
+    } else {
+        println!("\nNão apareceram: {}", missing.join(", "));
     }
     Ok(())
 }
