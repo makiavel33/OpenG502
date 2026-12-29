@@ -1,7 +1,7 @@
 //! Arquivo de configuração: perfis, DPI e a ação de cada botão.
 use crate::macros::{Macro, Mode, Step};
 use evdev::KeyCode;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
@@ -21,6 +21,9 @@ pub const DEFAULT: &str = r#"# Configuração do macro-mouse. O serviço relê e
 #     intervalo_ms: pausa entre repetições
 # Cliques, roda, G4 e G5 que não aparecem aqui mantêm a função normal.
 # G6, G7, G8 e G9 que não aparecem aqui ficam sem função enquanto o serviço roda.
+
+# programas: o perfil entra sozinho quando um destes programas está em primeiro plano
+# luzes: efeito fixa, respirar, ciclo ou desligada, para o logo e para os indicadores de dpi
 
 [[perfil]]
 nome = "Padrão"
@@ -49,40 +52,98 @@ pub struct Profile {
     pub name: String,
     pub dpi: Vec<u16>,
     pub dpi_start: usize,
+    /// Classes de janela que ativam este perfil, em minúsculas.
+    pub programs: Vec<String>,
+    pub lights: Lights,
     /// Pela posição do bit em `BUTTONS`.
     pub actions: BTreeMap<u16, Action>,
 }
 
-#[derive(Deserialize)]
+/// `None` deixa a luz como o mouse a definiu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Lights {
+    pub logo: Option<Light>,
+    pub dpi: Option<Light>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Light {
+    Off,
+    Fixed([u8; 3]),
+    Breathe { color: [u8; 3], period_ms: u16, brightness: u8 },
+    Cycle { period_ms: u16, brightness: u8 },
+}
+
+/// O arquivo como está escrito. A janela lê e grava por aqui.
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawConfig {
+pub struct RawConfig {
     perfil: Vec<RawProfile>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawProfile {
     nome: String,
     dpi: Vec<u16>,
     dpi_inicial: u16,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    programas: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    luzes: BTreeMap<String, RawLight>,
     #[serde(default)]
     botoes: BTreeMap<String, RawAction>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLight {
+    efeito: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    periodo_ms: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    brilho: Option<u8>,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawAction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     tecla: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     funcao: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     dpi_temporario: Option<u16>,
-    #[serde(rename = "macro")]
+    #[serde(rename = "macro", default, skip_serializing_if = "Option::is_none")]
     passos: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     modo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     intervalo_ms: Option<u64>,
 }
 
+const SAVED_HEADER: &str = "# Gravado pela janela do macro-mouse. Também pode ser editado à mão.\n\n";
+
+pub fn read_raw(text: &str) -> Result<RawConfig, String> {
+    toml::from_str(text).map_err(|e| e.to_string())
+}
+
+/// Texto pronto para gravar, só se o serviço conseguir lê-lo de volta.
+pub fn write_raw(raw: &RawConfig) -> Result<String, String> {
+    let text = format!("{SAVED_HEADER}{}", toml::to_string_pretty(raw).map_err(|e| e.to_string())?);
+    parse(&text)?;
+    Ok(text)
+}
+
+/// O arquivo foi escrito à mão (ou é o padrão), com comentários que a janela não preserva?
+pub fn is_handwritten(text: &str) -> bool {
+    !text.starts_with(SAVED_HEADER) && text != DEFAULT
+}
+
 pub fn parse(text: &str) -> Result<Vec<Profile>, String> {
-    let raw: RawConfig = toml::from_str(text).map_err(|e| e.to_string())?;
+    let raw = read_raw(text)?;
     if raw.perfil.is_empty() {
         return Err("é preciso ter ao menos um perfil".into());
     }
@@ -102,6 +163,15 @@ fn profile(p: RawProfile) -> Result<Profile, String> {
         .iter()
         .position(|d| *d == p.dpi_inicial)
         .ok_or("dpi_inicial precisa estar na lista dpi")?;
+    let mut lights = Lights::default();
+    for (zone, raw) in p.luzes {
+        let l = light(raw).map_err(|e| format!("luz {zone}: {e}"))?;
+        match zone.as_str() {
+            "logo" => lights.logo = Some(l),
+            "dpi" => lights.dpi = Some(l),
+            _ => return Err(format!("luz desconhecida: {zone}")),
+        }
+    }
     let mut actions = BTreeMap::new();
     for (button, raw) in p.botoes {
         let bit = BUTTONS.iter().position(|b| *b == button).ok_or(format!("botão desconhecido: {button}"))?;
@@ -110,7 +180,35 @@ fn profile(p: RawProfile) -> Result<Profile, String> {
         }
         actions.insert(bit as u16, action(raw).map_err(|e| format!("{button}: {e}"))?);
     }
-    Ok(Profile { name: p.nome, dpi: p.dpi, dpi_start, actions })
+    let programs = p.programas.iter().map(|s| s.trim().to_lowercase()).collect();
+    Ok(Profile { name: p.nome, dpi: p.dpi, dpi_start, programs, lights, actions })
+}
+
+fn light(l: RawLight) -> Result<Light, String> {
+    let color = || {
+        let hex = l.cor.as_deref().and_then(|c| c.strip_prefix('#')).filter(|h| h.len() == 6);
+        let n = hex.and_then(|h| u32::from_str_radix(h, 16).ok()).ok_or("cor precisa ser como \"#19a9e2\"")?;
+        let [_, r, g, b] = n.to_be_bytes();
+        Ok::<_, String>([r, g, b])
+    };
+    let period_ms = l.periodo_ms.unwrap_or(5000);
+    let brightness = l.brilho.unwrap_or(100);
+    if !(1..=100).contains(&brightness) {
+        return Err("brilho vai de 1 a 100".into());
+    }
+    if !(1000..=20000).contains(&period_ms) {
+        return Err("periodo_ms vai de 1000 a 20000".into());
+    }
+    match l.efeito.as_str() {
+        "desligada" => Ok(Light::Off),
+        "fixa" => {
+            let scale = |v: u8| (v as u16 * brightness as u16 / 100) as u8;
+            Ok(Light::Fixed(color()?.map(scale)))
+        }
+        "respirar" => Ok(Light::Breathe { color: color()?, period_ms, brightness }),
+        "ciclo" => Ok(Light::Cycle { period_ms, brightness }),
+        e => Err(format!("efeito desconhecido: {e}")),
+    }
 }
 
 /// Limites do sensor HERO 25K.
@@ -204,6 +302,16 @@ mod tests {
         let Action::Macro(m) = &p[0].actions[&4] else { panic!() };
         assert_eq!(m.steps, [Step::Down(34), Step::DelayMs(20), Step::Up(34), Step::DelayMs(5)]);
         assert_eq!((m.mode, m.gap_ms), (Mode::WhileHeld, 7));
+    }
+    #[test]
+    fn window_round_trip_keeps_everything() {
+        let text = "[[perfil]]\nnome='Jogo \"x\"'\ndpi=[800]\ndpi_inicial=800\nprogramas=['Steam_App_1']\n[perfil.luzes]\nlogo={efeito='fixa',cor='#ff8000',brilho=50}\n[perfil.botoes]\nG4={macro=['tecla A'],modo='alternar'}\nG9={funcao='desligado'}";
+        let saved = write_raw(&read_raw(text).unwrap()).unwrap();
+        let p = parse(&saved).unwrap();
+        assert_eq!(p, parse(text).unwrap());
+        assert_eq!(p[0].programs, ["steam_app_1"]);
+        assert_eq!(p[0].lights.logo, Some(Light::Fixed([127, 64, 0])));
+        assert!(!is_handwritten(&saved) && is_handwritten(text) && !is_handwritten(DEFAULT));
     }
     #[test]
     fn explains_mistakes() {

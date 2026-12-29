@@ -2,11 +2,14 @@
 use crate::config::{self, Profile};
 use crate::core::{Core, Effect};
 use crate::device::{self, HidRaw, Output};
+use crate::focus;
 use crate::spy::Spy;
+use crate::status::{self, Status};
 use evdev::{EventType, InputEvent};
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read};
 use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -45,10 +48,50 @@ fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// O que continua valendo quando o mouse é desconectado e volta.
+struct State {
+    core: Core,
+    path: PathBuf,
+    stamp: Option<SystemTime>,
+    focus: UnixStream,
+    status: Status,
+}
+
+impl State {
+    /// Programa em primeiro plano, se mudou.
+    fn new_program(&mut self) -> Option<String> {
+        let mut buf = [0u8; 4096];
+        let n = self.focus.read(&mut buf).ok()?;
+        let text = String::from_utf8_lossy(&buf[..n]);
+        let class = text.lines().last()?.trim().to_string();
+        let list = &mut self.status.programas;
+        if !class.is_empty() && !class.eq_ignore_ascii_case("macro-mouse") {
+            list.retain(|c| *c != class);
+            list.insert(0, class.clone());
+            list.truncate(12);
+        }
+        Some(class)
+    }
+
+    fn publish(&self) {
+        if let Err(e) = self.status.write() {
+            eprintln!("Não consegui avisar a janela: {e}");
+        }
+    }
+
+    fn warn(&mut self, text: String) {
+        eprintln!("{text}");
+        self.status.aviso = Some(text);
+    }
+}
+
 pub fn run(stop: &AtomicBool) -> io::Result<()> {
+    let _only_one = status::lock()?;
     let path = config_path()?;
-    let mut core = Core::new(load_config(&path)?);
-    let mut stamp = modified(&path);
+    let core = Core::new(load_config(&path)?);
+    let stamp = modified(&path);
+    let mut state = State { core, path, stamp, focus: focus::watch()?, status: Status::default() };
+    state.publish();
     let mut waiting = false;
     while !stop.load(Ordering::Relaxed) {
         let session = Session::open()?;
@@ -62,12 +105,14 @@ pub fn run(stop: &AtomicBool) -> io::Result<()> {
         };
         waiting = false;
         println!("Mouse conectado.");
-        match session.run(&mut core, &path, &mut stamp, stop) {
+        match session.run(&mut state, stop) {
             Ok(()) => {}
             // Cabo desconectado: volta a esperar.
             Err(e) if matches!(e.raw_os_error(), Some(libc::ENODEV | libc::EIO | libc::EPIPE)) => {
                 println!("Mouse desconectado.");
-                core.release_all();
+                state.core.release_all();
+                state.status.conectado = false;
+                state.publish();
                 std::thread::sleep(TICK);
             }
             Err(e) => return Err(e),
@@ -108,53 +153,66 @@ impl Session {
         Ok(Some(Self { spy: Spy::start(hid)?, out, inputs }))
     }
 
-    fn run(
-        &mut self,
-        core: &mut Core,
-        path: &Path,
-        stamp: &mut Option<SystemTime>,
-        stop: &AtomicBool,
-    ) -> io::Result<()> {
+    fn run(&mut self, state: &mut State, stop: &AtomicBool) -> io::Result<()> {
         let start = Instant::now();
-        self.spy.set_dpi(core.current_dpi())?;
+        state.status.conectado = true;
+        let effects = state.core.announce();
+        self.apply(effects, state)?;
         let mut fds: Vec<_> = self.inputs.iter().map(|(_, d)| d.as_raw_fd()).collect();
-        fds.push(self.spy.as_raw_fd());
-        let spy_index = fds.len() - 1;
+        let inputs = fds.len();
+        let (spy, focus) = (inputs, inputs + 1);
+        fds.extend([self.spy.as_raw_fd(), state.focus.as_raw_fd()]);
         let mut next_check = TICK;
         while !stop.load(Ordering::Relaxed) {
             let now = start.elapsed();
-            let until = core.next_deadline().unwrap_or(next_check).min(next_check).saturating_sub(now);
+            let until = state.core.next_deadline().unwrap_or(next_check).min(next_check).saturating_sub(now);
             let ready = device::wait(&fds, if self.spy.has_pending() { Duration::ZERO } else { until })?;
-            // Os botões primeiro, para a função nova valer antes do evento normal.
-            if self.spy.has_pending() || ready.contains(&spy_index) {
+            if self.spy.has_pending() || ready.contains(&spy) {
                 if let Some(mask) = self.spy.next()? {
-                    let effects = core.buttons(mask, start.elapsed());
-                    self.apply(effects)?;
+                    let effects = state.core.buttons(mask, start.elapsed());
+                    self.apply(effects, state)?;
                 }
             }
-            for i in ready.into_iter().filter(|i| *i != spy_index) {
-                self.forward(i, core)?;
+            for i in ready.iter().copied().filter(|i| *i < inputs) {
+                self.forward(i, &state.core)?;
             }
-            let effects = core.poll(start.elapsed());
-            self.apply(effects)?;
+            let effects = state.core.poll(start.elapsed());
+            self.apply(effects, state)?;
+            if ready.contains(&focus) {
+                if let Some(class) = state.new_program() {
+                    let effects = state.core.set_program(&class);
+                    self.apply(effects, state)?;
+                    state.publish();
+                }
+            }
             if start.elapsed() >= next_check {
                 next_check = start.elapsed() + TICK;
-                let new = modified(path);
-                if new.is_some() && new != *stamp {
-                    *stamp = new;
-                    match load_config(path) {
-                        Ok(p) => {
-                            println!("Configuração recarregada.");
-                            let effects = core.reload(p);
-                            self.apply(effects)?;
-                        }
-                        Err(e) => eprintln!("Mantive a configuração anterior. {e}"),
-                    }
-                }
+                self.reload_if_changed(state)?;
             }
         }
-        let effects = core.release_all();
-        self.apply(effects)
+        let effects = state.core.release_all();
+        self.apply(effects, state)
+    }
+
+    fn reload_if_changed(&mut self, state: &mut State) -> io::Result<()> {
+        let new = modified(&state.path);
+        if new.is_none() || new == state.stamp {
+            return Ok(());
+        }
+        state.stamp = new;
+        match load_config(&state.path) {
+            Ok(p) => {
+                println!("Configuração recarregada.");
+                state.status.aviso = None;
+                let effects = state.core.reload(p);
+                self.apply(effects, state)
+            }
+            Err(e) => {
+                state.warn(format!("Mantive a configuração anterior. {e}"));
+                state.publish();
+                Ok(())
+            }
+        }
     }
 
     fn forward(&mut self, index: usize, core: &Core) -> io::Result<()> {
@@ -171,7 +229,8 @@ impl Session {
         Ok(())
     }
 
-    fn apply(&mut self, effects: Vec<Effect>) -> io::Result<()> {
+    fn apply(&mut self, effects: Vec<Effect>, state: &mut State) -> io::Result<()> {
+        let mut changed = false;
         for e in effects {
             match e {
                 // Um quadro por tecla, para apertar e soltar nunca caírem no mesmo quadro.
@@ -179,9 +238,23 @@ impl Session {
                 Effect::Dpi(d) => {
                     println!("DPI {d}");
                     self.spy.set_dpi(d)?;
+                    state.status.dpi = d;
+                    changed = true;
                 }
-                Effect::Profile(name) => println!("Perfil {name}"),
+                Effect::Profile(name) => {
+                    println!("Perfil {name}");
+                    state.status.perfil = name;
+                    changed = true;
+                }
+                // Luz errada não pode derrubar as macros; só a perda do mouse interrompe.
+                Effect::Lights(l) => match self.spy.set_lights(&l) {
+                    Err(e) if e.raw_os_error().is_none() => state.warn(format!("Luzes: {e}")),
+                    r => r?,
+                },
             }
+        }
+        if changed {
+            state.publish();
         }
         Ok(())
     }
