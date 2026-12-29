@@ -13,18 +13,32 @@ const HELP: &str = "Uso: macro-mouse <comando>
   botoes   pede cada botão do G502 e mostra o que o Linux recebe
   demo     por 30 segundos, o botão lateral de trás (G4) escreve \"g502\"";
 
+const MAP: &str = r"
+          FRENTE DO MOUSE (visto de cima)
+              ________________________
+             /           |  |         \
+       [2]  |            |  |          |
+       [3]  |    [1]     |[7]|   [8]   |
+            |            |  |          |
+     [6]    |____________|__|__________|
+     [5]    |           [trava]        |
+     [4]    |            [9]           |
+   polegar  |                          |
+             \________________________/
+";
+
 const CONTROLS: [&str; 11] = [
-    "botão esquerdo",
-    "botão direito",
-    "clique da roda",
-    "roda inclinada para a esquerda",
-    "roda inclinada para a direita",
-    "G4 (lateral, atrás)",
-    "G5 (lateral, na frente)",
-    "G6 (lateral, no polegar)",
-    "G7 (ao lado do botão esquerdo, atrás)",
-    "G8 (ao lado do botão esquerdo, na frente)",
-    "G9 (atrás da roda)",
+    "[1] clique esquerdo, o botão grande do dedo indicador",
+    "[2] botãozinho na borda esquerda do clique, o MAIS À FRENTE (G8)",
+    "[3] botãozinho na borda esquerda do clique, logo atrás do anterior (G7)",
+    "[4] lateral do polegar, o MAIS ATRÁS, perto da palma (G4)",
+    "[5] lateral do polegar, o DO MEIO, na frente do anterior (G5)",
+    "[6] lateral do polegar, o MAIS À FRENTE, na ponta do polegar (G6)",
+    "[7] roda: aperte a roda para baixo",
+    "[7] roda: empurre a roda para a ESQUERDA, sem girar",
+    "[7] roda: empurre a roda para a DIREITA, sem girar",
+    "[8] clique direito, o botão grande",
+    "[9] atrás da roda, o MAIS PERTO DA PALMA (G9), não o que trava a roda",
 ];
 
 type Inputs = Vec<(PathBuf, evdev::Device)>;
@@ -123,16 +137,18 @@ fn info() -> io::Result<()> {
 
 fn buttons() -> io::Result<()> {
     let mut inputs = inputs()?;
+    println!("{MAP}");
+    println!("São 11 passos, com 15 segundos em cada um. Errou? Continue e repita o teste depois.");
     println!("O mouse fica preso ao teste até o fim. Para sair antes, use Ctrl+C no teclado.");
     // Deixa o clique ou Enter que iniciou o teste terminar.
     std::thread::sleep(Duration::from_millis(500));
     grab(&mut inputs)?;
-    for name in CONTROLS {
+    for (i, name) in CONTROLS.iter().enumerate() {
         while !read(&mut inputs, Duration::from_millis(150))?.is_empty() {}
-        println!("\nAperte e solte: {name}");
-        let seen = capture(&mut inputs, Duration::from_secs(8))?;
+        println!("\nPasso {} de {}: {name}", i + 1, CONTROLS.len());
+        let seen = capture(&mut inputs, Duration::from_secs(15))?;
         if seen.is_empty() {
-            println!("  nenhum evento em 8 segundos");
+            println!("  nenhum evento em 15 segundos");
         }
         for s in seen {
             println!("  {s}");
